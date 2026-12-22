@@ -10,6 +10,7 @@ var TABLAS = {
 };
 var NUMERICOS = ['orden','costo','precio','costo_antes','precio_antes','subtotal','impuesto','total','costo_total','margen'];
 var PERMISOS = ['cotizar','estados','productos','ganancias','eliminar','historial'];
+var VERSION = 2; /* subir cuando cambie este archivo */
 var ISV = 0.15, VIGENCIA_DIAS = 5;
 
 function r2(n){ return Math.round((Number(n)+Number.EPSILON)*100)/100; }
@@ -31,11 +32,11 @@ function correlativo(d, usados){
 }
 /* total de línea redondeado; el ISV sale del subtotal */
 function totales(lineas, conIsv){
-  var s=0,c=0,vendidoConCosto=0,sinCosto=0;
-  lineas.forEach(function(l){ var t=r2(l.cant*l.precio); s+=t;
+  var s=0,c=0,vendidoConCosto=0,sinCosto=0,g=0; /* g: lo que sí lleva ISV */
+  lineas.forEach(function(l){ var t=r2(l.cant*l.precio); s+=t; if(l.isv!=='no') g+=t;
     if(vacio(l.costo)) sinCosto++; else { c+=r2(l.cant*l.costo); vendidoConCosto+=t; } });
-  s=r2(s); var i=conIsv?r2(s*ISV):0;
-  return {subtotal:s,impuesto:i,total:r2(s+i),costo:r2(c),ganancia:r2(vendidoConCosto-c),sinCosto:sinCosto};
+  s=r2(s); g=conIsv?r2(g):0; var i=r2(g*ISV);
+  return {subtotal:s,gravado:g,impuesto:i,total:r2(s+i),costo:r2(c),ganancia:r2(vendidoConCosto-c),sinCosto:sinCosto};
 }
 
 /* db: {all(t), upsert(t,obj), append(t,obj)}   env: {ahora,id(),hash(clave,sal),firmar(u),leerToken(t)} */
@@ -96,7 +97,7 @@ function atender(req, db, env){
   function datos(){
     cuadrarHistorial(); var g=puede('ganancias');
     function sin(o,ks){ if(g) return o; var c={}; for(var k in o) if(ks.indexOf(k)<0) c[k]=o[k]; return c; }
-    return {yo:{id:yo.id,nombre:yo.nombre,rol:yo.rol,correo:yo.correo||'',permisos:PERMISOS.filter(puede)},
+    return {version:VERSION,yo:{id:yo.id,nombre:yo.nombre,rol:yo.rol,correo:yo.correo||'',permisos:PERMISOS.filter(puede)},
       categorias:db.all('Categorias').filter(function(c){return c.id&&c.activo!=='no';}).map(function(c){return sin(c,['margen']);}),
       productos:db.all('Productos').filter(function(p){return p.id;}).map(function(p){return sin(p,['costo','proveedor']);}),
       historial:db.all('Historial_Precios').map(function(h){return sin(h,['costo','costo_antes']);}),
@@ -152,7 +153,7 @@ function atender(req, db, env){
       var cant=num(l.cant), pr=num(l.precio); if(!cant) throw new Error('La cantidad de "'+txt(l.nombre,60)+'" debe ser mayor que cero.'); if(pr==='') throw new Error('Falta el precio de "'+txt(l.nombre,60)+'".');
       var prod=l.producto_id&&uno('Productos',l.producto_id), costo;
       if(puede('ganancias')){ costo=num(l.costo); if(costo===''&&prod) costo=prod.costo; } else costo=viejas[l.uid]?viejas[l.uid].costo:(prod?prod.costo:'');
-      return {uid:txt(l.uid,30)||env.id(),producto_id:txt(l.producto_id,30),categoria:txt(l.categoria,30),nombre:txt(l.nombre,200),marca:txt(l.marca,80),resolucion:txt(l.resolucion,20),ir:txt(l.ir,20),unidad:txt(l.unidad,20),cant:cant,precio:pr,costo:costo};
+      return {uid:txt(l.uid,30)||env.id(),producto_id:txt(l.producto_id,30),categoria:txt(l.categoria,30),nombre:txt(l.nombre,200),marca:txt(l.marca,80),resolucion:txt(l.resolucion,20),ir:txt(l.ir,20),unidad:txt(l.unidad,20),cant:cant,precio:pr,costo:costo,isv:l.isv==='no'?'no':'si'};
     });
     var nombre=txt(q.cliente,100), tel=txt(q.telefono,30);
     var cl=(q.cliente_id&&uno('Clientes',q.cliente_id))||db.all('Clientes').filter(function(c){return c.nombre.toLowerCase()===nombre.toLowerCase()&&(!tel||!c.telefono||String(c.telefono).replace(/\D/g,'')===tel.replace(/\D/g,''));})[0];
