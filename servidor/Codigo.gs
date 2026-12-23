@@ -4,7 +4,7 @@ var TABLAS = {
   Productos: ['id','categoria','nombre','marca','modelo','tipo','resolucion','tecnologia','ir','unidad','costo','precio','proveedor','nota','activo','actualizado','por'],
   Historial_Precios: ['id','fecha','producto_id','producto','costo_antes','costo','precio_antes','precio','quien','origen'],
   Clientes: ['id','nombre','telefono','direccion','contacto','actualizado','por','mapa','activo'],
-  Cotizaciones: ['id','numero','fecha','vence','cliente_id','cliente','telefono','direccion','contacto','estado','con_isv','subtotal','impuesto','total','costo_total','vendedor','lineas','unitario','creado','actualizado','por','fotos','seguido','firma_nombre','firma_fecha','ultop'],
+  Cotizaciones: ['id','numero','fecha','vence','cliente_id','cliente','telefono','direccion','contacto','estado','con_isv','subtotal','impuesto','total','costo_total','vendedor','lineas','unitario','creado','actualizado','por','fotos','seguido','ultop'],
   Fotos: ['id','cot_id','tipo','fecha','por','p1','p2','p3'],
   Usuarios: ['id','nombre','rol','hash','sal','temporal','permisos','activo','correo','restablecer','perfil','foto'],
   Sesiones: ['id','usuario','dispositivo','creada','ultima','activa'],
@@ -14,8 +14,8 @@ var NUMERICOS = ['orden','costo','precio','costo_antes','precio_antes','subtotal
 var PERMISOS = ['cotizar','estados','productos','ganancias','eliminar','historial'];
 var VERSION = 4; /* subir cuando cambie este archivo */
 /* lo que se puede hacer sin señal y subir después */
-var SIN_SENAL = ['cotizacion','estado','seguimiento','firma','foto_nueva','cliente'];
-var MAX_FOTOS = 6;
+var SIN_SENAL = ['cotizacion','estado','seguimiento','foto_nueva','cliente'];
+var MAX_FOTOS = 20;
 var ISV = 0.15, VIGENCIA_DIAS = 5;
 
 function r2(n){ return Math.round((Number(n)+Number.EPSILON)*100)/100; }
@@ -207,13 +207,11 @@ function atender(req, db, env){
     var t=totales(ls,q.con_isv!=='no'), usados={}; db.all('Cotizaciones').forEach(function(c){usados[c.numero]=1;});
     var fecha=v?v.fecha:fechaHN(ahora), vence=v?v.vence:fechaHN(new Date(ahora.getTime()+VIGENCIA_DIAS*86400000));
     var pedido=txt(req.numero,20), numero=v?v.numero:/^TV-\d[A-L]-\d{4}[A-Z0-9]{1,3}$/.test(pedido)&&!usados[pedido]?pedido:correlativo(ahora,usados);
-    /* si ya estaba firmada y se cambia, la firma ya no vale */
-    var firmada=v&&v.firma_nombre;
     /* sello único para detectar cambios cruzados */
-    var o={id:v?v.id:(nueva?q.id:'Q'+env.id()),numero:numero,fecha:fecha,vence:vence,cliente_id:cn.id,cliente:nombre,telefono:tel,direccion:cn.direccion,contacto:cn.contacto,estado:v&&!firmada?v.estado:'pendiente',con_isv:q.con_isv==='no'?'no':'si',subtotal:t.subtotal,impuesto:t.impuesto,total:t.total,costo_total:t.costo,vendedor:v?v.vendedor:yo.nombre,lineas:JSON.stringify(ls),unitario:q.unitario==='no'?'no':'si',creado:v?v.creado:sello,actualizado:marca(),por:yo.nombre,
-      fotos:v?v.fotos||'':'',seguido:v?v.seguido||'':'',firma_nombre:'',firma_fecha:'',ultop:txt(req.op,30)};
+    var o={id:v?v.id:(nueva?q.id:'Q'+env.id()),numero:numero,fecha:fecha,vence:vence,cliente_id:cn.id,cliente:nombre,telefono:tel,direccion:cn.direccion,contacto:cn.contacto,estado:v?v.estado:'pendiente',con_isv:q.con_isv==='no'?'no':'si',subtotal:t.subtotal,impuesto:t.impuesto,total:t.total,costo_total:t.costo,vendedor:v?v.vendedor:yo.nombre,lineas:JSON.stringify(ls),unitario:q.unitario==='no'?'no':'si',creado:v?v.creado:sello,actualizado:marca(),por:yo.nombre,
+      fotos:v?v.fotos||'':'',seguido:v?v.seguido||'':'',ultop:txt(req.op,30)};
     if(o.lineas.length>45000) throw new Error('La cotización tiene demasiadas líneas.');
-    db.upsert('Cotizaciones',o); bit(yo.nombre,v?'Editó una cotización':'Creó una cotización',o.numero+' · '+nombre+' · L '+o.total.toFixed(2)+(firmada?' · se quitó la firma de '+firmada:'')+tarde);
+    db.upsert('Cotizaciones',o); bit(yo.nombre,v?'Editó una cotización':'Creó una cotización',o.numero+' · '+nombre+' · L '+o.total.toFixed(2)+tarde);
     return salCot(o);
   }
   case 'estado': {
@@ -224,25 +222,20 @@ function atender(req, db, env){
   case 'seguimiento': {
     exigir('cotizar'); var sg=cotViva(req.id); sg.seguido=fechaHN(ahora); db.upsert('Cotizaciones',sg); bit(yo.nombre,'Le dio seguimiento a',sg.numero+' · '+sg.cliente+tarde); return salCot(sg);
   }
-  case 'firma': {
-    exigir('estados'); var fi=cotViva(req.id), fimg=String(req.img||''), fn=txt(req.nombre,80); if(req.op&&fi.ultop===req.op) return salCot(fi); choque(fi);
-    if(!fn) throw new Error('Falta el nombre de quien firma.'); if(!env.local&&!imagenOk(fimg,130000)) throw new Error('No se pudo leer la firma. Hágala otra vez.');
-    if(db.ponerImagen) db.ponerImagen({id:'S'+fi.id,cot_id:fi.id,tipo:'firma',fecha:sello,por:yo.nombre},fimg);
-    fi.firma_nombre=fn; fi.firma_fecha=sello; fi.estado='aprobada'; fi.actualizado=marca(); fi.ultop=txt(req.op,30); db.upsert('Cotizaciones',fi); bit(yo.nombre,'El cliente firmó y aprobó',fi.numero+' · '+fn+' · L '+Number(fi.total).toFixed(2)+tarde); return salCot(fi);
-  }
   case 'foto_nueva': {
     exigir('cotizar'); var fc=cotViva(req.id), fid=String(req.foto_id||''), im=String(req.img||''), fl=lista(fc.fotos);
     if(!/^F[a-z0-9]{6,24}$/.test(fid)) throw new Error('No se pudo guardar la foto.'); if(fl.indexOf(fid)>=0) return salCot(fc);
     if(fl.length>=MAX_FOTOS) throw new Error('Caben '+MAX_FOTOS+' fotos por cotización.'); if(!env.local&&!imagenOk(im,130000)) throw new Error('Esa foto no se pudo usar. Pruebe con otra.');
     if(db.ponerImagen) db.ponerImagen({id:fid,cot_id:fc.id,tipo:'foto',fecha:sello,por:yo.nombre},im);
-    fl.push(fid); fc.fotos=fl.join(','); db.upsert('Cotizaciones',fc); bit(yo.nombre,'Agregó una foto del lugar',fc.numero+' · '+fc.cliente+tarde); return salCot(fc);
+    fl.push(fid); fc.fotos=fl.join(','); db.upsert('Cotizaciones',fc); var bf=db.all('Bitacora').slice(-1)[0], df=fc.numero+' · '+fc.cliente+' · ', nf=1; /* varias fotos seguidas van en un solo renglón */
+    if(bf&&bf.usuario===yo.nombre&&bf.accion==='Agregó fotos del lugar'&&bf.detalle.indexOf(df)===0){ nf=(parseInt(bf.detalle.slice(df.length),10)||0)+1; bf.detalle=df+nf+' fotos'+tarde; db.upsert('Bitacora',bf); } else bit(yo.nombre,'Agregó fotos del lugar',df+'1 foto'+tarde); return salCot(fc);
   }
   case 'foto_quitar': {
     exigir('cotizar'); var fq=cotViva(req.id), fz=lista(fq.fotos); if(fz.indexOf(req.foto_id)<0) throw new Error('Esa foto ya no existe.');
     fq.fotos=fz.filter(function(x){return x!==req.foto_id;}).join(','); db.upsert('Cotizaciones',fq); if(db.quitarImagen) db.quitarImagen(req.foto_id); bit(yo.nombre,'Quitó una foto del lugar',fq.numero+' · '+fq.cliente); return salCot(fq);
   }
   case 'fotos': {
-    var fv=cotViva(req.id), ids=lista(fv.fotos), imgs={}; if(fv.firma_nombre) ids.push('S'+fv.id);
+    var fv=cotViva(req.id), ids=lista(fv.fotos), imgs={};
     ids.forEach(function(k){ if(!req.faltan||req.faltan.indexOf(k)>=0){ var g=db.verImagen(k); if(g) imgs[k]=g; } }); return {imgs:imgs};
   }
   case 'cliente': {

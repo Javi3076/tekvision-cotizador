@@ -1,5 +1,5 @@
 /* guarda la app en el teléfono para que abra sin señal */
-const C='tekvision-4', BASE=['./','index.html','config.js?v=2','manifest.json','icono.png'],
+const C='tekvision-5', BASE=['./','index.html','config.js?v=2','manifest.json','icono.png'],
  LIBS=['jspdf/2.5.1/jspdf.umd.min.js','jspdf-autotable/3.8.2/jspdf.plugin.autotable.min.js','exceljs/4.4.0/exceljs.min.js'].map(x=>'https://cdnjs.cloudflare.com/ajax/libs/'+x);
 self.addEventListener('install',e=>{self.skipWaiting();e.waitUntil(caches.open(C).then(async c=>{await c.addAll(BASE.map(u=>new Request(u,{cache:'reload'})));await Promise.allSettled(LIBS.map(u=>c.add(new Request(u,{mode:'cors'}))))}))});
 self.addEventListener('activate',e=>e.waitUntil(caches.keys().then(k=>Promise.all(k.filter(x=>x.startsWith('tekvision-')&&x!==C).map(x=>caches.delete(x)))).then(()=>self.clients.claim())));
