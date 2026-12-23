@@ -4,7 +4,7 @@ var TABLAS = {
   Productos: ['id','categoria','nombre','marca','modelo','tipo','resolucion','tecnologia','ir','unidad','costo','precio','proveedor','nota','activo','actualizado','por'],
   Historial_Precios: ['id','fecha','producto_id','producto','costo_antes','costo','precio_antes','precio','quien','origen'],
   Clientes: ['id','nombre','telefono','direccion','contacto','actualizado','por','mapa','activo'],
-  Cotizaciones: ['id','numero','fecha','vence','cliente_id','cliente','telefono','direccion','contacto','estado','con_isv','subtotal','impuesto','total','costo_total','vendedor','lineas','unitario','creado','actualizado','por','fotos','seguido','ultop'],
+  Cotizaciones: ['id','numero','fecha','vence','cliente_id','cliente','telefono','direccion','contacto','estado','con_isv','subtotal','impuesto','total','costo_total','vendedor','lineas','unitario','creado','actualizado','por','fotos','seguido','ultop','avisado'],
   Fotos: ['id','cot_id','tipo','fecha','por','p1','p2','p3'],
   Usuarios: ['id','nombre','rol','hash','sal','temporal','permisos','activo','correo','restablecer','perfil','foto'],
   Sesiones: ['id','usuario','dispositivo','creada','ultima','activa'],
@@ -12,7 +12,7 @@ var TABLAS = {
 };
 var NUMERICOS = ['orden','costo','precio','costo_antes','precio_antes','subtotal','impuesto','total','costo_total','margen'];
 var PERMISOS = ['cotizar','estados','productos','ganancias','eliminar','historial'];
-var VERSION = 4; /* subir cuando cambie este archivo */
+var VERSION = 5; /* subir cuando cambie este archivo */
 /* lo que se puede hacer sin señal y subir después */
 var SIN_SENAL = ['cotizacion','estado','seguimiento','foto_nueva','cliente'];
 var MAX_FOTOS = 20;
@@ -54,6 +54,27 @@ function totales(lineas, conIsv){
   return {subtotal:s,gravado:g,impuesto:i,total:r2(s+i),costo:r2(c),ganancia:r2(vendidoConCosto-c),sinCosto:sinCosto};
 }
 
+/* a quién hay que recordarle: un correo al tercer día y otro el día que vence. Nada si ya le hablaron, se aprobó o no se hizo. */
+function porAvisar(db, ahora){
+  function dia(n){ return fechaHN(new Date(ahora.getTime()+n*86400000)); }
+  var hoy=dia(0), hace3=dia(-3), ayer=dia(-1);
+  return db.all('Cotizaciones').map(function(c){
+    if(!c.id||c.estado!=='pendiente'||c.seguido||String(c.avisado)==='5') return null;
+    if(c.vence===hoy||c.vence===ayer) return {c:c,n:'5',t:c.vence===hoy?'Hoy vence':'Venció ayer'};
+    if(c.fecha<=hace3&&c.vence>hoy&&String(c.avisado)!=='3') return {c:c,n:'3',t:'Lleva 3 días o más sin respuesta'};
+    return null; }).filter(Boolean);
+}
+function mandarAvisos(db, env){
+  var a=porAvisar(db,env.ahora); if(!a.length) return 0;
+  var para=db.all('Usuarios').filter(function(u){return (u.rol==='admin'||u.rol==='socio')&&u.activo!=='no'&&correoOk(u.correo);}).map(function(u){return u.correo;}); if(!para.length) return 0;
+  env.correoAviso(para,a);
+  a.forEach(function(x){ x.c.avisado=x.n; db.upsert('Cotizaciones',x.c); });
+  db.append('Bitacora',{id:env.id(),fecha:horaHN(env.ahora),usuario:'TekVision',accion:'Mandó un aviso por correo',detalle:a.map(function(x){return x.c.numero+' · '+x.c.cliente;}).join(', ').slice(0,400),dispositivo:'',inicio:'',fin:''}); return a.length;
+}
+function respaldoSemanal(db, env){
+  if(!env.tocaRespaldo()) return; var ad=db.all('Usuarios').filter(function(u){return u.rol==='admin'&&correoOk(u.correo);})[0]; if(!ad) return;
+  try{ env.mandarRespaldo(ad.correo,db); db.append('Bitacora',{id:env.id(),fecha:horaHN(env.ahora),usuario:'TekVision',accion:'Mandó el respaldo de la semana',detalle:'Al correo de '+ad.nombre,dispositivo:'',inicio:'',fin:''}); }catch(er){ env.respaldoFallo(); }
+}
 /* db: {all(t), upsert(t,obj), append(t,obj)}   env: {ahora,id(),hash(clave,sal),firmar(u),leerToken(t)} */
 function correoOk(c){ return /^[^\s@,;]+@[^\s@,;]+\.[^\s@,;]+$/.test(c); }
 function atender(req, db, env){
@@ -133,7 +154,7 @@ function atender(req, db, env){
       productos:db.all('Productos').filter(function(p){return p.id;}).map(function(p){return sin(p,['costo','proveedor']);}),
       historial:db.all('Historial_Precios').map(function(h){return sin(h,['costo','costo_antes']);}),
       clientes:db.all('Clientes').filter(function(c){return c.id&&c.activo!=='no';}),
-      respaldo:admin&&env.respaldoFecha?env.respaldoFecha():'',
+      respaldo:admin&&env.respaldoFecha?env.respaldoFecha():'',reloj:admin&&env.relojFecha?env.relojFecha():'',
       cotizaciones:db.all('Cotizaciones').filter(function(c){return c.id&&c.estado!=='eliminada';}).map(function(c){ var o=sin(c,['costo_total']), k={}; for(var a in o) k[a]=o[a];
         k.lineas=JSON.parse(c.lineas||'[]').map(function(l){return sin(l,['costo']);}); return k; }),
       bitacora:puede('historial')?db.all('Bitacora').slice(-400):[],
@@ -143,7 +164,8 @@ function atender(req, db, env){
 
   switch(req.accion){
   case 'datos': {
-    if(env.tocaRespaldo&&env.tocaRespaldo()){ var ad=db.all('Usuarios').filter(function(u){return u.rol==='admin'&&correoOk(u.correo);})[0]; if(ad) try{ env.mandarRespaldo(ad.correo,db); bit('TekVision','Mandó el respaldo de la semana','Al correo de '+ad.nombre); }catch(er){ env.respaldoFallo(); } }
+    if(env.tocaRespaldo) respaldoSemanal(db,env);
+    if(env.tocaAviso&&env.tocaAviso()) try{ mandarAvisos(db,env); }catch(ea){}
     return datos();
   }
   case 'respaldo': {
@@ -209,7 +231,7 @@ function atender(req, db, env){
     var pedido=txt(req.numero,20), numero=v?v.numero:/^TV-\d[A-L]-\d{4}[A-Z0-9]{1,3}$/.test(pedido)&&!usados[pedido]?pedido:correlativo(ahora,usados);
     /* sello único para detectar cambios cruzados */
     var o={id:v?v.id:(nueva?q.id:'Q'+env.id()),numero:numero,fecha:fecha,vence:vence,cliente_id:cn.id,cliente:nombre,telefono:tel,direccion:cn.direccion,contacto:cn.contacto,estado:v?v.estado:'pendiente',con_isv:q.con_isv==='no'?'no':'si',subtotal:t.subtotal,impuesto:t.impuesto,total:t.total,costo_total:t.costo,vendedor:v?v.vendedor:yo.nombre,lineas:JSON.stringify(ls),unitario:q.unitario==='no'?'no':'si',creado:v?v.creado:sello,actualizado:marca(),por:yo.nombre,
-      fotos:v?v.fotos||'':'',seguido:v?v.seguido||'':'',ultop:txt(req.op,30)};
+      fotos:v?v.fotos||'':'',seguido:v?v.seguido||'':'',avisado:v?v.avisado||'':'',ultop:txt(req.op,30)};
     if(o.lineas.length>45000) throw new Error('La cotización tiene demasiadas líneas.');
     db.upsert('Cotizaciones',o); bit(yo.nombre,v?'Editó una cotización':'Creó una cotización',o.numero+' · '+nombre+' · L '+o.total.toFixed(2)+tarde);
     return salCot(o);
@@ -297,6 +319,13 @@ function doPost(e){
   finally{ candado.releaseLock(); }
   return ContentService.createTextOutput(JSON.stringify(r)).setMimeType(ContentService.MimeType.JSON);
 }
+var APP='https://javi3076.github.io/tekvision-cotizador/';
+/* EL RELOJ: póngale un activador diario a esta función (de 8 a 9 a. m.) y los correos salen aunque nadie abra la app */
+function AVISOS_DIARIOS(){
+  var candado=LockService.getScriptLock(); candado.waitLock(30000);
+  try{ var db=abrirHoja_(), env=entorno_(); PropertiesService.getScriptProperties().setProperty('RELOJ',horaHN(new Date())); env.tocaAviso(true); respaldoSemanal(db,env); mandarAvisos(db,env); SpreadsheetApp.flush(); }
+  finally{ candado.releaseLock(); }
+}
 function abrirHoja_(){
   var libro=SpreadsheetApp.getActiveSpreadsheet(), mem={};
   function hoja(t){ var h=libro.getSheetByName(t); if(!h){ h=libro.insertSheet(t); h.appendRow(TABLAS[t]); h.setFrozenRows(1); } return h; }
@@ -343,6 +372,18 @@ function entorno_(){
     fallo:function(id){ cache.put('f_'+id,String(Number(cache.get('f_'+id)||0)+1),900); },
     limpio:function(id){ cache.remove('f_'+id); },
     guardar:function(k,v){ if(v) cache.put(k,v,900); else cache.remove(k); }, sacar:function(k){ return cache.get(k); },
+    relojFecha:function(){ return props.getProperty('RELOJ')||''; },
+    /* una vez al día, desde las 8 de la mañana */
+    tocaAviso:function(ya){ var h=hn(new Date()), d=fechaHN(new Date()); if(!ya&&(h.h<8||props.getProperty('AVISO_DIA')===d)) return false; props.setProperty('AVISO_DIA',d); return true; },
+    correoAviso:function(para,lista){
+      function e(v){ return String(vacio(v)?'':v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
+      function l(n){ return 'L '+Number(n).toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g,','); }
+      function f(d){ return d.split('-').reverse().join('-'); }
+      var uno=lista.length===1, x=lista[0];
+      MailApp.sendEmail({to:para.join(','),name:'TekVisión',subject:uno?(x.n==='5'?x.t+' la cotización de '+x.c.cliente:'La cotización de '+x.c.cliente+' sigue sin respuesta'):lista.length+' cotizaciones esperan respuesta',
+        body:lista.map(function(y){return y.t+': '+y.c.cliente+' · '+y.c.numero+' · '+l(y.c.total)+'\n'+APP+'?ver='+y.c.id;}).join('\n\n')+'\n\nÁbrala y toque «Escribirle por WhatsApp». El mensaje ya va escrito.',
+        htmlBody:'<div style="font-family:Arial,sans-serif;max-width:520px;margin:auto;color:#14222f"><div style="background:#1a3a5c;color:#fff;padding:14px 18px;border-bottom:4px solid #e87722;font-size:19px"><b>TekVisión</b></div>'+lista.map(function(y){return '<div style="padding:16px 18px;border-bottom:1px solid #cdd7e1"><p style="margin:0;color:#8a4a00;font-weight:bold">'+e(y.t)+'</p><p style="margin:6px 0;font-size:19px"><b>'+e(y.c.cliente)+'</b></p><p style="margin:0 0 14px">'+e(y.c.numero)+' · '+l(y.c.total)+'<br>Hecha el '+f(y.c.fecha)+' por '+e(y.c.vendedor)+'. Válida hasta el '+f(y.c.vence)+'.</p><a href="'+APP+'?ver='+encodeURIComponent(y.c.id)+'" style="display:inline-block;background:#e87722;color:#1b0d00;font-weight:bold;padding:13px 20px;border-radius:9px;text-decoration:none">Abrir la cotización</a></div>';}).join('')+'<p style="padding:0 18px;color:#52616f;font-size:14px">Ahí toque «Escribirle por WhatsApp»: el mensaje ya va escrito. Al escribirle, o al marcarla como aprobada o que no se hizo, ya no llegan más correos de esa cotización.</p></div>'});
+    },
     /* respaldo semanal: sale solo cuando alguien abre la app y ya pasaron 7 días */
     respaldoFecha:function(){ return props.getProperty('RESPALDO')||''; },
     tocaRespaldo:function(){ return Date.now()>Number(props.getProperty('RESPALDO_SIG')||0); },
