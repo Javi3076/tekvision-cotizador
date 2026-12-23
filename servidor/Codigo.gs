@@ -20,7 +20,7 @@ var SIN_SENAL = ['cotizacion','estado','seguimiento','foto_nueva','cliente'];
 var MAX_FOTOS = 20, MAX_FOTOS_PROD = 6;
 /* marcas escritas siempre igual. Las primeras salen arriba en la lista */
 var MARCAS1 = ['Hikvision','Dahua','Epcom','HiLook','Ezviz'];
-var MARCAS2 = ['APC','Aruba','Axis','Belden','Bosch','CDP','Cisco','CommScope','CyberPower','D-Link','Forza','Furukawa','Grandstream','Hanwha','Imou','Linked Pro','LinkBasic','Meriva','MikroTik','Netgear','Nexxt','Panduit','Power DC','Provision-ISR','Reolink','Ruijie Reyee','Samsung','Saxxon','Seagate','Steren','Tapo','Tenda','Tibox','Toshiba','TP-Link','Tripp Lite','Ubiquiti','Uniview','VIGI','Vivotek','Western Digital','Xiaomi','ZKTeco'];
+var MARCAS2 = ['Skylink','APC','Aruba','Axis','Belden','Bosch','CDP','Cisco','CommScope','CyberPower','D-Link','Forza','Furukawa','Grandstream','Hanwha','Imou','Linked Pro','LinkBasic','Meriva','MikroTik','Netgear','Nexxt','Panduit','Power DC','Provision-ISR','Reolink','Ruijie Reyee','Samsung','Saxxon','Seagate','Steren','Tapo','Tenda','Tibox','Toshiba','TP-Link','Tripp Lite','Ubiquiti','Uniview','VIGI','Vivotek','Western Digital','Xiaomi','ZKTeco'];
 var PROVEEDORES = ['Skytek','Sisetec'];
 function provBien(m){ var t=String(m||'').trim(), k=llaveMarca(t); if(/^(skyte(k|c|ch|kh)|gys(distribuidora)?)$/.test(k)) return 'Skytek'; if(/^([cs]i[cs]ete[ck]|cctech)(smartsystems)?$/.test(k)) return 'Sisetec'; return t; }
 function llaveMarca(m){ return String(m||'').toLowerCase().replace(/[^a-z0-9ñ]/g,''); }
@@ -222,7 +222,7 @@ function atender(req, db, env){
     lco.forEach(function(l){ if(!num(l.c)) throw new Error('Falta el costo de "'+txt(l.t,60)+'".'); if(l.p?!uno('Productos',l.p):(!l.nuevo||!txt(l.nuevo.nombre)||!uno('Categorias',l.nuevo.categoria))) throw new Error('Revise el producto "'+txt(l.t,60)+'".'); });
     var idc='O'+env.id();
     lco.forEach(function(l){ var c=num(l.c), px=l.p&&uno('Productos',l.p), w=l.nuevo;
-      if(!px){ var mg=uno('Categorias',w.categoria).margen; px={id:'P'+env.id(),categoria:w.categoria,nombre:txt(w.nombre,140),marca:marcaBien(txt(w.marca,40)),modelo:txt(l.m||w.modelo,60),tipo:txt(w.tipo,40),resolucion:txt(w.resolucion,20),tecnologia:txt(w.tecnologia,40),ir:txt(w.ir,20),unidad:txt(w.unidad,20)||'Unidad',costo:c,precio:vacio(mg)?'':conGanancia(c,mg),proveedor:pvc,nota:'',activo:'si',actualizado:sello,por:yo.nombre,codigo:'',ficha:'',fotos:''}; db.upsert('Productos',px); precioNuevo(px,null,yo.nombre,'Cotización de '+pvc); nuevos++; }
+      if(!px){ var mg=uno('Categorias',w.categoria).margen; px={id:'P'+env.id(),categoria:w.categoria,nombre:txt(w.nombre,140),marca:marcaBien(txt(w.marca,40)),modelo:txt(l.m||w.modelo,60),tipo:txt(w.tipo,40),resolucion:txt(w.resolucion,20),tecnologia:txt(w.tecnologia,40),ir:txt(w.ir,20),unidad:txt(w.unidad,20)||'Unidad',costo:c,precio:vacio(mg)?'':conGanancia(c,mg),proveedor:pvc,nota:'',activo:'si',actualizado:sello,por:yo.nombre,codigo:txt(w.codigo,40),ficha:'',fotos:''}; db.upsert('Productos',px); precioNuevo(px,null,yo.nombre,'Cotización de '+pvc); nuevos++; }
       else { var cam=false; if(!px.modelo&&txt(l.m)){ px.modelo=txt(l.m,60); cam=true; }
         if(req.poner!=='no'&&(vacio(px.costo)||req.poner==='todos'||c<Number(px.costo)||provBien(px.proveedor)===pvc)){ if(String(px.costo)!==String(c)||provBien(px.proveedor)!==pvc){ usarCosto(px,c,pvc,'Cotización de '+pvc); puestos++; cam=false; } } if(cam) db.upsert('Productos',px); }
       ponerCosto(px.id,pvc,c,fco,nco,idc); gua.push({p:px.id,t:txt(l.t,120),m:txt(l.m,60),q:num(l.q)||1,c:c}); });
