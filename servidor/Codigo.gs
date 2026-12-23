@@ -3,15 +3,19 @@ var TABLAS = {
   Categorias: ['id','nombre','orden','activo','margen'],
   Productos: ['id','categoria','nombre','marca','modelo','tipo','resolucion','tecnologia','ir','unidad','costo','precio','proveedor','nota','activo','actualizado','por'],
   Historial_Precios: ['id','fecha','producto_id','producto','costo_antes','costo','precio_antes','precio','quien','origen'],
-  Clientes: ['id','nombre','telefono','direccion','contacto','actualizado','por'],
-  Cotizaciones: ['id','numero','fecha','vence','cliente_id','cliente','telefono','direccion','contacto','estado','con_isv','subtotal','impuesto','total','costo_total','vendedor','lineas','unitario','creado','actualizado','por'],
+  Clientes: ['id','nombre','telefono','direccion','contacto','actualizado','por','mapa','activo'],
+  Cotizaciones: ['id','numero','fecha','vence','cliente_id','cliente','telefono','direccion','contacto','estado','con_isv','subtotal','impuesto','total','costo_total','vendedor','lineas','unitario','creado','actualizado','por','fotos','seguido','firma_nombre','firma_fecha','ultop'],
+  Fotos: ['id','cot_id','tipo','fecha','por','p1','p2','p3'],
   Usuarios: ['id','nombre','rol','hash','sal','temporal','permisos','activo','correo','restablecer','perfil','foto'],
   Sesiones: ['id','usuario','dispositivo','creada','ultima','activa'],
   Bitacora: ['id','fecha','usuario','accion','detalle','dispositivo','inicio','fin']
 };
 var NUMERICOS = ['orden','costo','precio','costo_antes','precio_antes','subtotal','impuesto','total','costo_total','margen'];
 var PERMISOS = ['cotizar','estados','productos','ganancias','eliminar','historial'];
-var VERSION = 3; /* subir cuando cambie este archivo */
+var VERSION = 4; /* subir cuando cambie este archivo */
+/* lo que se puede hacer sin señal y subir después */
+var SIN_SENAL = ['cotizacion','estado','seguimiento','firma','foto_nueva','cliente'];
+var MAX_FOTOS = 6;
 var ISV = 0.15, VIGENCIA_DIAS = 5;
 
 function r2(n){ return Math.round((Number(n)+Number.EPSILON)*100)/100; }
@@ -31,6 +35,16 @@ function correlativo(d, usados){
   while(usados[n]){ n=base+(i<26?'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.charAt(i):'Z'+(i-24)); i++; }
   return n;
 }
+/* ubicación: coordenadas "lat,lon" o un enlace de Google Maps. Nada más. */
+function mapaLimpio(v){
+  var s=txt(v,600), m; if(!s) return '';
+  m=s.match(/^(-?\d{1,2}(?:\.\d+)?)\s*,\s*(-?\d{1,3}(?:\.\d+)?)$/)||s.match(/[?&](?:q|query|destination|ll)=(-?\d{1,2}\.\d+)(?:,|%2C)(-?\d{1,3}\.\d+)/i)||s.match(/!3d(-?\d{1,2}\.\d+)!4d(-?\d{1,3}\.\d+)/)||s.match(/@(-?\d{1,2}\.\d+),(-?\d{1,3}\.\d+)/);
+  if(m&&(/^[-\d]/.test(s)||/google\./i.test(s))&&Math.abs(m[1])<=90&&Math.abs(m[2])<=180) return Number(m[1]).toFixed(6)+','+Number(m[2]).toFixed(6);
+  m=s.match(/https:\/\/(?:maps\.app\.goo\.gl|goo\.gl\/maps|maps\.google\.[a-z.]{2,6}|(?:www\.)?google\.[a-z.]{2,6}\/maps)[\/?][^\s"'<>]*/i);
+  if(m) return m[0].slice(0,500);
+  throw new Error('Esa ubicación no se reconoce. Pegue el enlace de Google Maps o use su ubicación actual.');
+}
+function imagenOk(s,max){ return s.length<=max&&/^data:image\/(jpeg|png);base64,[A-Za-z0-9+\/=]+$/.test(s); }
 /* total de línea redondeado; el ISV sale del subtotal */
 function totales(lineas, conIsv){
   var s=0,c=0,vendidoConCosto=0,sinCosto=0,g=0; /* g: lo que sí lleva ISV */
@@ -88,6 +102,17 @@ function atender(req, db, env){
   }
   if(yo.temporal==='si') throw new Error('Primero cambie su contraseña temporal.');
 
+  /* lo hecho sin señal llega con la hora en que se hizo (máximo 30 días atrás) */
+  var selloReal=sello, cuando=Number(req.cuando), tarde='';
+  if(cuando&&SIN_SENAL.indexOf(req.accion)>=0&&cuando<=ahora.getTime()+300000&&cuando>ahora.getTime()-30*86400000){ ahora=new Date(cuando); sello=horaHN(ahora); tarde=' · hecho sin conexión'; }
+  function sal(o){ if(!req.corto) o.datos=datos(); return o; }
+  function salCot(c){ return sal({id:c.id,numero:c.numero,actualizado:c.actualizado,cliente_id:c.cliente_id}); }
+  function marca(){ return sello+'#'+env.id().slice(0,4); }
+  function choque(c){ if(req.base&&req.base!==c.actualizado&&!req.forzar) chocan(); }
+  function chocan(){ var ex=new Error('El otro usuario cambió esta cotización hace un momento. Vuelva a abrirla.'); ex.codigo='conflicto'; throw ex; }
+  function cotViva(id){ var c=uno('Cotizaciones',id); if(!c||c.estado==='eliminada') throw new Error('Esa cotización ya no existe.'); return c; }
+  function lista(s){ return String(s||'').split(',').filter(Boolean); }
+
   function precioNuevo(p,antes,quien,origen){
     db.append('Historial_Precios',{id:env.id(),fecha:sello,producto_id:p.id,producto:p.nombre,costo_antes:antes?antes.costo:'',costo:p.costo,precio_antes:antes?antes.precio:'',precio:p.precio,quien:quien,origen:origen});
   }
@@ -100,14 +125,15 @@ function atender(req, db, env){
       if(!h||String(h.precio)!==String(p.precio)||String(h.costo)!==String(p.costo)) precioNuevo(p,h,p.por||'Hoja','Hoja o chat'); });
   }
   function datos(){
-    cuadrarHistorial(); if(String(ses.ultima).slice(0,13)!==sello.slice(0,13)){ ses.ultima=sello; db.upsert('Sesiones',ses); } var g=puede('ganancias');
+    cuadrarHistorial(); if(String(ses.ultima).slice(0,13)!==selloReal.slice(0,13)){ ses.ultima=selloReal; db.upsert('Sesiones',ses); } var g=puede('ganancias');
     function sin(o,ks){ if(g) return o; var c={}; for(var k in o) if(ks.indexOf(k)<0) c[k]=o[k]; return c; }
     return {version:VERSION,yo:{id:yo.id,nombre:yo.nombre,rol:yo.rol,correo:yo.correo||'',perfil:perfilDe(yo),foto:yo.foto||'',
       sesiones:db.all('Sesiones').filter(function(s){return s.usuario===yo.id&&s.activa==='si';}).map(function(s){return {id:s.id,dispositivo:s.dispositivo,creada:s.creada,ultima:s.ultima,esta:s.id===ses.id};}),permisos:PERMISOS.filter(puede)},
       categorias:db.all('Categorias').filter(function(c){return c.id&&c.activo!=='no';}).map(function(c){return sin(c,['margen']);}),
       productos:db.all('Productos').filter(function(p){return p.id;}).map(function(p){return sin(p,['costo','proveedor']);}),
       historial:db.all('Historial_Precios').map(function(h){return sin(h,['costo','costo_antes']);}),
-      clientes:db.all('Clientes').filter(function(c){return c.id;}),
+      clientes:db.all('Clientes').filter(function(c){return c.id&&c.activo!=='no';}),
+      respaldo:admin&&env.respaldoFecha?env.respaldoFecha():'',
       cotizaciones:db.all('Cotizaciones').filter(function(c){return c.id&&c.estado!=='eliminada';}).map(function(c){ var o=sin(c,['costo_total']), k={}; for(var a in o) k[a]=o[a];
         k.lineas=JSON.parse(c.lineas||'[]').map(function(l){return sin(l,['costo']);}); return k; }),
       bitacora:puede('historial')?db.all('Bitacora').slice(-400):[],
@@ -116,7 +142,15 @@ function atender(req, db, env){
   }
 
   switch(req.accion){
-  case 'datos': return datos();
+  case 'datos': {
+    if(env.tocaRespaldo&&env.tocaRespaldo()){ var ad=db.all('Usuarios').filter(function(u){return u.rol==='admin'&&correoOk(u.correo);})[0]; if(ad) try{ env.mandarRespaldo(ad.correo,db); bit('TekVision','Mandó el respaldo de la semana','Al correo de '+ad.nombre); }catch(er){ env.respaldoFallo(); } }
+    return datos();
+  }
+  case 'respaldo': {
+    if(!admin) throw new Error('Solo Javi puede hacer esto.'); if(!correoOk(yo.correo)) throw new Error('Primero registre su correo en Mi contraseña y correo.');
+    if(env.bloqueado('resp')) throw new Error('Ya mandó varios respaldos. Espere 15 minutos.'); env.fallo('resp');
+    if(env.mandarRespaldo) env.mandarRespaldo(yo.correo,db); bit(yo.nombre,'Mandó un respaldo a su correo',''); return {datos:datos()};
+  }
 
   case 'producto': {
     exigir('productos'); var p=req.producto, old=p.id&&uno('Productos',p.id);
@@ -150,9 +184,11 @@ function atender(req, db, env){
     return {tocados:tocados,datos:datos()};
   }
   case 'cotizacion': {
-    exigir('cotizar'); var q=req.cotizacion, v=q.id&&uno('Cotizaciones',q.id);
-    if(q.id&&(!v||v.estado==='eliminada')) throw new Error('Esa cotización ya no existe.');
-    if(v&&q.actualizado!==v.actualizado){ var ex=new Error('El otro usuario cambió esta cotización hace un momento. Vuelva a abrirla.'); ex.codigo='conflicto'; throw ex; }
+    exigir('cotizar'); var q=req.cotizacion, v=q.id&&uno('Cotizaciones',q.id), nueva=!!q.nueva&&/^Q[a-z0-9]{6,24}$/.test(q.id||'');
+    /* si se cortó la señal a medio guardar y se manda otra vez, no se duplica */
+    if(v&&(nueva||(req.op&&v.ultop===req.op))) return salCot(v);
+    if(q.id&&!nueva&&(!v||v.estado==='eliminada')) throw new Error('Esa cotización ya no existe.');
+    if(v&&q.actualizado!==v.actualizado&&!req.forzar) chocan();
     if(!txt(q.cliente)) throw new Error('Falta el nombre del cliente.');
     if(!q.lineas||!q.lineas.length) throw new Error('Agregue al menos un producto.');
     var viejas={}; if(v) JSON.parse(v.lineas).forEach(function(l){ viejas[l.uid]=l; });
@@ -163,24 +199,64 @@ function atender(req, db, env){
       return {uid:txt(l.uid,30)||env.id(),producto_id:txt(l.producto_id,30),categoria:txt(l.categoria,30),nombre:txt(l.nombre,200),marca:txt(l.marca,80),resolucion:txt(l.resolucion,20),ir:txt(l.ir,20),unidad:txt(l.unidad,20),cant:cant,precio:pr,costo:costo,isv:l.isv==='no'?'no':'si'};
     });
     var nombre=txt(q.cliente,100), tel=txt(q.telefono,30);
-    var cl=(q.cliente_id&&uno('Clientes',q.cliente_id))||db.all('Clientes').filter(function(c){return c.nombre.toLowerCase()===nombre.toLowerCase()&&(!tel||!c.telefono||String(c.telefono).replace(/\D/g,'')===tel.replace(/\D/g,''));})[0];
-    var cn={id:cl?cl.id:'K'+env.id(),nombre:nombre,telefono:tel,direccion:txt(q.direccion,200),contacto:txt(q.contacto,100),actualizado:sello,por:yo.nombre};
+    var vivos=db.all('Clientes').filter(function(c){return c.activo!=='no';});
+    var cl=vivos.filter(function(c){return q.cliente_id&&c.id===q.cliente_id;})[0]||vivos.filter(function(c){return c.nombre.toLowerCase()===nombre.toLowerCase()&&(!tel||!c.telefono||String(c.telefono).replace(/\D/g,'')===tel.replace(/\D/g,''));})[0];
+    var kid=/^K[a-z0-9]{6,24}$/.test(req.kid||'')&&!uno('Clientes',req.kid)?req.kid:'K'+env.id();
+    var cn={id:cl?cl.id:kid,nombre:nombre,telefono:tel,direccion:txt(q.direccion,200),contacto:txt(q.contacto,100),actualizado:sello,por:yo.nombre,mapa:cl?cl.mapa||'':'',activo:'si'};
     db.upsert('Clientes',cn);
     var t=totales(ls,q.con_isv!=='no'), usados={}; db.all('Cotizaciones').forEach(function(c){usados[c.numero]=1;});
     var fecha=v?v.fecha:fechaHN(ahora), vence=v?v.vence:fechaHN(new Date(ahora.getTime()+VIGENCIA_DIAS*86400000));
+    var pedido=txt(req.numero,20), numero=v?v.numero:/^TV-\d[A-L]-\d{4}[A-Z0-9]{1,3}$/.test(pedido)&&!usados[pedido]?pedido:correlativo(ahora,usados);
+    /* si ya estaba firmada y se cambia, la firma ya no vale */
+    var firmada=v&&v.firma_nombre;
     /* sello único para detectar cambios cruzados */
-    var o={id:v?v.id:'Q'+env.id(),numero:v?v.numero:correlativo(ahora,usados),fecha:fecha,vence:vence,cliente_id:cn.id,cliente:nombre,telefono:tel,direccion:cn.direccion,contacto:cn.contacto,estado:v?v.estado:'pendiente',con_isv:q.con_isv==='no'?'no':'si',subtotal:t.subtotal,impuesto:t.impuesto,total:t.total,costo_total:t.costo,vendedor:v?v.vendedor:yo.nombre,lineas:JSON.stringify(ls),unitario:q.unitario==='no'?'no':'si',creado:v?v.creado:sello,actualizado:sello+'#'+env.id().slice(0,4),por:yo.nombre};
+    var o={id:v?v.id:(nueva?q.id:'Q'+env.id()),numero:numero,fecha:fecha,vence:vence,cliente_id:cn.id,cliente:nombre,telefono:tel,direccion:cn.direccion,contacto:cn.contacto,estado:v&&!firmada?v.estado:'pendiente',con_isv:q.con_isv==='no'?'no':'si',subtotal:t.subtotal,impuesto:t.impuesto,total:t.total,costo_total:t.costo,vendedor:v?v.vendedor:yo.nombre,lineas:JSON.stringify(ls),unitario:q.unitario==='no'?'no':'si',creado:v?v.creado:sello,actualizado:marca(),por:yo.nombre,
+      fotos:v?v.fotos||'':'',seguido:v?v.seguido||'':'',firma_nombre:'',firma_fecha:'',ultop:txt(req.op,30)};
     if(o.lineas.length>45000) throw new Error('La cotización tiene demasiadas líneas.');
-    db.upsert('Cotizaciones',o); bit(yo.nombre,v?'Editó una cotización':'Creó una cotización',o.numero+' · '+nombre+' · L '+o.total.toFixed(2));
-    return {id:o.id,datos:datos()};
+    db.upsert('Cotizaciones',o); bit(yo.nombre,v?'Editó una cotización':'Creó una cotización',o.numero+' · '+nombre+' · L '+o.total.toFixed(2)+(firmada?' · se quitó la firma de '+firmada:'')+tarde);
+    return salCot(o);
   }
   case 'estado': {
-    exigir('estados'); var w=uno('Cotizaciones',req.id); if(!w) throw new Error('Esa cotización ya no existe.');
+    exigir('estados'); var w=cotViva(req.id); if(req.op&&w.ultop===req.op) return salCot(w); choque(w);
     if(['pendiente','aprobada','perdida'].indexOf(req.estado)<0) throw new Error('Estado no válido.');
-    w.estado=req.estado; w.actualizado=sello+'#'+env.id().slice(0,4); db.upsert('Cotizaciones',w); bit(yo.nombre,'Marcó como '+req.estado,w.numero+' · '+w.cliente); return {datos:datos()};
+    w.estado=req.estado; w.actualizado=marca(); if(req.op) w.ultop=txt(req.op,30); db.upsert('Cotizaciones',w); bit(yo.nombre,'Marcó como '+req.estado,w.numero+' · '+w.cliente+tarde); return salCot(w);
+  }
+  case 'seguimiento': {
+    exigir('cotizar'); var sg=cotViva(req.id); sg.seguido=fechaHN(ahora); db.upsert('Cotizaciones',sg); bit(yo.nombre,'Le dio seguimiento a',sg.numero+' · '+sg.cliente+tarde); return salCot(sg);
+  }
+  case 'firma': {
+    exigir('estados'); var fi=cotViva(req.id), fimg=String(req.img||''), fn=txt(req.nombre,80); if(req.op&&fi.ultop===req.op) return salCot(fi); choque(fi);
+    if(!fn) throw new Error('Falta el nombre de quien firma.'); if(!env.local&&!imagenOk(fimg,130000)) throw new Error('No se pudo leer la firma. Hágala otra vez.');
+    if(db.ponerImagen) db.ponerImagen({id:'S'+fi.id,cot_id:fi.id,tipo:'firma',fecha:sello,por:yo.nombre},fimg);
+    fi.firma_nombre=fn; fi.firma_fecha=sello; fi.estado='aprobada'; fi.actualizado=marca(); fi.ultop=txt(req.op,30); db.upsert('Cotizaciones',fi); bit(yo.nombre,'El cliente firmó y aprobó',fi.numero+' · '+fn+' · L '+Number(fi.total).toFixed(2)+tarde); return salCot(fi);
+  }
+  case 'foto_nueva': {
+    exigir('cotizar'); var fc=cotViva(req.id), fid=String(req.foto_id||''), im=String(req.img||''), fl=lista(fc.fotos);
+    if(!/^F[a-z0-9]{6,24}$/.test(fid)) throw new Error('No se pudo guardar la foto.'); if(fl.indexOf(fid)>=0) return salCot(fc);
+    if(fl.length>=MAX_FOTOS) throw new Error('Caben '+MAX_FOTOS+' fotos por cotización.'); if(!env.local&&!imagenOk(im,130000)) throw new Error('Esa foto no se pudo usar. Pruebe con otra.');
+    if(db.ponerImagen) db.ponerImagen({id:fid,cot_id:fc.id,tipo:'foto',fecha:sello,por:yo.nombre},im);
+    fl.push(fid); fc.fotos=fl.join(','); db.upsert('Cotizaciones',fc); bit(yo.nombre,'Agregó una foto del lugar',fc.numero+' · '+fc.cliente+tarde); return salCot(fc);
+  }
+  case 'foto_quitar': {
+    exigir('cotizar'); var fq=cotViva(req.id), fz=lista(fq.fotos); if(fz.indexOf(req.foto_id)<0) throw new Error('Esa foto ya no existe.');
+    fq.fotos=fz.filter(function(x){return x!==req.foto_id;}).join(','); db.upsert('Cotizaciones',fq); if(db.quitarImagen) db.quitarImagen(req.foto_id); bit(yo.nombre,'Quitó una foto del lugar',fq.numero+' · '+fq.cliente); return salCot(fq);
+  }
+  case 'fotos': {
+    var fv=cotViva(req.id), ids=lista(fv.fotos), imgs={}; if(fv.firma_nombre) ids.push('S'+fv.id);
+    ids.forEach(function(k){ if(!req.faltan||req.faltan.indexOf(k)>=0){ var g=db.verImagen(k); if(g) imgs[k]=g; } }); return {imgs:imgs};
+  }
+  case 'cliente': {
+    exigir('cotizar'); var ce=req.cliente||{}, cv=uno('Clientes',ce.id); if(!cv||cv.activo==='no') throw new Error('Ese cliente ya no existe.');
+    if(!txt(ce.nombre)) throw new Error('Falta el nombre del cliente.'); var cambio=[], ant=cv.nombre, nv={nombre:txt(ce.nombre,100),telefono:txt(ce.telefono,30),direccion:txt(ce.direccion,200),contacto:txt(ce.contacto,100),mapa:mapaLimpio(ce.mapa)};
+    [['nombre','nombre'],['telefono','teléfono'],['direccion','dirección'],['contacto','contacto'],['mapa','ubicación']].forEach(function(k){ if(String(cv[k[0]]||'')!==nv[k[0]]){ cambio.push(k[1]); cv[k[0]]=nv[k[0]]; } });
+    cv.actualizado=sello; cv.por=yo.nombre; db.upsert('Clientes',cv); bit(yo.nombre,'Editó un cliente',ant+(cambio.length?': '+cambio.join(', '):'')+tarde); return sal({id:cv.id});
+  }
+  case 'cliente_eliminar': {
+    exigir('eliminar'); var ck=uno('Clientes',req.id); if(!ck||ck.activo==='no') throw new Error('Ese cliente ya no existe.');
+    ck.activo='no'; ck.actualizado=sello; ck.por=yo.nombre; db.upsert('Clientes',ck); bit(yo.nombre,'Eliminó un cliente',ck.nombre); return {datos:datos()};
   }
   case 'eliminar': {
-    exigir('eliminar'); var z=uno('Cotizaciones',req.id); if(!z) throw new Error('Esa cotización ya no existe.');
+    exigir('eliminar'); var z=cotViva(req.id);
     z.estado='eliminada'; db.upsert('Cotizaciones',z); bit(yo.nombre,'Eliminó una cotización',z.numero+' · '+z.cliente); return {datos:datos()};
   }
   case 'permisos': {
@@ -252,8 +328,13 @@ function abrirHoja_(){
   return {
     all:function(t){ return cargar(t).filas.map(function(x){return x.o;}); },
     append:function(t,o){ var m=cargar(t); m.fin++; m.filas.push({fila:m.fin,o:o}); escribir(t,m,m.fin,o); },
-    upsert:function(t,o){ var m=cargar(t); for(var i=0;i<m.filas.length;i++) if(m.filas[i].o.id===o.id){ m.filas[i].o=o; escribir(t,m,m.filas[i].fila,o); return; } this.append(t,o); }
+    upsert:function(t,o){ var m=cargar(t); for(var i=0;i<m.filas.length;i++) if(m.filas[i].o.id===o.id){ m.filas[i].o=o; escribir(t,m,m.filas[i].fila,o); return; } this.append(t,o); },
+    /* las fotos pesan: se busca solo la fila que toca, sin leer toda la pestaña */
+    ponerImagen:function(o,img){ var h=hoja('Fotos'), f=filaImagen(h,o.id)||h.getLastRow()+1; if(f>h.getMaxRows()) h.insertRowsAfter(h.getMaxRows(),100); var r=h.getRange(f,1,1,8); r.setNumberFormats([['@','@','@','@','@','@','@','@']]); r.setValues([[o.id,o.cot_id,o.tipo,o.fecha,o.por,img.slice(0,45000),img.slice(45000,90000),img.slice(90000)]]); },
+    verImagen:function(id){ var h=hoja('Fotos'), f=filaImagen(h,id); return f?h.getRange(f,6,1,3).getValues()[0].join(''):''; },
+    quitarImagen:function(id){ var h=hoja('Fotos'), f=filaImagen(h,id); if(f) h.deleteRow(f); }
   };
+  function filaImagen(h,id){ var n=h.getLastRow(); if(n<2) return 0; var v=h.getRange(2,1,n-1,1).getValues(); for(var i=0;i<v.length;i++) if(v[i][0]===id) return i+2; return 0; }
 }
 function hex_(b){ return b.map(function(x){return ('0'+(x&255).toString(16)).slice(-2);}).join(''); }
 function entorno_(){
@@ -269,6 +350,17 @@ function entorno_(){
     fallo:function(id){ cache.put('f_'+id,String(Number(cache.get('f_'+id)||0)+1),900); },
     limpio:function(id){ cache.remove('f_'+id); },
     guardar:function(k,v){ if(v) cache.put(k,v,900); else cache.remove(k); }, sacar:function(k){ return cache.get(k); },
+    /* respaldo semanal: sale solo cuando alguien abre la app y ya pasaron 7 días */
+    respaldoFecha:function(){ return props.getProperty('RESPALDO')||''; },
+    tocaRespaldo:function(){ return Date.now()>Number(props.getProperty('RESPALDO_SIG')||0); },
+    respaldoFallo:function(){ props.setProperty('RESPALDO_SIG',String(Date.now()+12*3600000)); },
+    mandarRespaldo:function(a,db){
+      var dia=fechaHN(new Date()), arch=['Clientes','Cotizaciones','Productos','Historial_Precios','Categorias','Bitacora'].map(function(t){
+        var f=[TABLAS[t]].concat(db.all(t).map(function(o){return TABLAS[t].map(function(c){return o[c];});}));
+        return Utilities.newBlob('\ufeff'+f.map(function(r){return r.map(function(v){ v=String(vacio(v)?'':v); if(/^[=+@]/.test(v)) v="'"+v; return '"'+v.replace(/"/g,'""')+'"'; }).join(',');}).join('\r\n'),'text/csv',t+'.csv'); });
+      MailApp.sendEmail({to:a,name:'TekVisión',subject:'Respaldo de TekVision '+dia,body:'Aquí va la copia de sus clientes, cotizaciones, productos, precios e historial, hasta hoy '+dia+'.\n\nGuárdela. Cada archivo se abre con Excel. No lleva contraseñas ni las fotos.',attachments:[Utilities.zip(arch,'Respaldo TekVision '+dia+'.zip')]});
+      props.setProperty('RESPALDO',horaHN(new Date())); props.setProperty('RESPALDO_SIG',String(Date.now()+7*86400000));
+    },
     codigo:function(){ return String(parseInt(Utilities.getUuid().replace(/-/g,'').slice(0,8),16)%1000000+1000000).slice(1); },
     correo:function(a,cod,nombre){ MailApp.sendEmail({to:a,name:'TekVisión',subject:'Código para recuperar su contraseña de TekVisión',body:'Hola '+nombre+':\n\nSu código es '+cod+'\n\nVence en 15 minutos. Si usted no lo pidió, ignore este correo.'}); }
   };
