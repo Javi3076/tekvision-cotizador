@@ -1,7 +1,7 @@
 /* ===== Lógica de TekVisión (la misma corre en Google Sheets y en la versión de prueba) ===== */
 var TABLAS = {
   Categorias: ['id','nombre','orden','activo','margen'],
-  Productos: ['id','categoria','nombre','marca','modelo','tipo','resolucion','tecnologia','ir','unidad','costo','precio','proveedor','nota','activo','actualizado','por'],
+  Productos: ['id','categoria','nombre','marca','modelo','tipo','resolucion','tecnologia','ir','unidad','costo','precio','proveedor','nota','activo','actualizado','por','codigo','ficha','fotos'],
   Historial_Precios: ['id','fecha','producto_id','producto','costo_antes','costo','precio_antes','precio','quien','origen'],
   Clientes: ['id','nombre','telefono','direccion','contacto','actualizado','por','mapa','activo'],
   Cotizaciones: ['id','numero','fecha','vence','cliente_id','cliente','telefono','direccion','contacto','estado','con_isv','subtotal','impuesto','total','costo_total','vendedor','lineas','unitario','creado','actualizado','por','fotos','seguido','ultop','avisado'],
@@ -12,10 +12,15 @@ var TABLAS = {
 };
 var NUMERICOS = ['orden','costo','precio','costo_antes','precio_antes','subtotal','impuesto','total','costo_total','margen'];
 var PERMISOS = ['cotizar','estados','productos','ganancias','eliminar','historial'];
-var VERSION = 5; /* subir cuando cambie este archivo */
+var VERSION = 6; /* subir cuando cambie este archivo */
 /* lo que se puede hacer sin señal y subir después */
 var SIN_SENAL = ['cotizacion','estado','seguimiento','foto_nueva','cliente'];
-var MAX_FOTOS = 20;
+var MAX_FOTOS = 20, MAX_FOTOS_PROD = 6;
+/* marcas escritas siempre igual. Las primeras salen arriba en la lista */
+var MARCAS1 = ['Hikvision','Dahua','Epcom','HiLook','Ezviz'];
+var MARCAS2 = ['APC','Aruba','Axis','Belden','Bosch','CDP','Cisco','CommScope','CyberPower','D-Link','Forza','Furukawa','Grandstream','Hanwha','Imou','Linked Pro','LinkBasic','Meriva','MikroTik','Netgear','Nexxt','Panduit','Power DC','Provision-ISR','Reolink','Ruijie Reyee','Samsung','Saxxon','Seagate','Steren','Tapo','Tenda','Tibox','Toshiba','TP-Link','Tripp Lite','Ubiquiti','Uniview','VIGI','Vivotek','Western Digital','Xiaomi','ZKTeco'];
+function llaveMarca(m){ return String(m||'').toLowerCase().replace(/[^a-z0-9ñ]/g,''); }
+function marcaBien(m){ var t=String(m||'').trim(), k=llaveMarca(t), a=MARCAS1.concat(MARCAS2); for(var i=0;i<a.length;i++) if(llaveMarca(a[i])===k) return a[i]; return t; }
 var ISV = 0.15, VIGENCIA_DIAS = 5;
 
 function r2(n){ return Math.round((Number(n)+Number.EPSILON)*100)/100; }
@@ -151,7 +156,7 @@ function atender(req, db, env){
     return {version:VERSION,yo:{id:yo.id,nombre:yo.nombre,rol:yo.rol,correo:yo.correo||'',perfil:perfilDe(yo),foto:yo.foto||'',
       sesiones:db.all('Sesiones').filter(function(s){return s.usuario===yo.id&&s.activa==='si';}).map(function(s){return {id:s.id,dispositivo:s.dispositivo,creada:s.creada,ultima:s.ultima,esta:s.id===ses.id};}),permisos:PERMISOS.filter(puede)},
       categorias:db.all('Categorias').filter(function(c){return c.id&&c.activo!=='no';}).map(function(c){return sin(c,['margen']);}),
-      productos:db.all('Productos').filter(function(p){return p.id;}).map(function(p){return sin(p,['costo','proveedor']);}),
+      productos:db.all('Productos').filter(function(p){return p.id;}).map(function(p){return sin(p,['costo','proveedor','codigo']);}),
       historial:db.all('Historial_Precios').map(function(h){return sin(h,['costo','costo_antes']);}),
       clientes:db.all('Clientes').filter(function(c){return c.id&&c.activo!=='no';}),
       respaldo:admin&&env.respaldoFecha?env.respaldoFecha():'',reloj:admin&&env.relojFecha?env.relojFecha():'',
@@ -179,13 +184,29 @@ function atender(req, db, env){
     if(p.id&&!old) throw new Error('Ese producto ya no existe.');
     if(!txt(p.nombre)) throw new Error('Falta el nombre del producto.');
     if(!uno('Categorias',p.categoria)) throw new Error('Escoja una categoría.');
-    var n={id:old?old.id:'P'+env.id(),categoria:p.categoria,nombre:txt(p.nombre,140),marca:txt(p.marca,40),modelo:txt(p.modelo,60),tipo:txt(p.tipo,40),resolucion:txt(p.resolucion,20),tecnologia:txt(p.tecnologia,40),ir:txt(p.ir,20),unidad:txt(p.unidad,20)||'Unidad',
-      costo:puede('ganancias')?num(p.costo):(old?old.costo:''),precio:num(p.precio),proveedor:puede('ganancias')?txt(p.proveedor,60):(old?old.proveedor:''),nota:txt(p.nota,300),activo:p.activo==='no'?'no':'si',actualizado:sello,por:yo.nombre};
+    var mar=marcaBien(txt(p.marca,40)), igualM=db.all('Productos').filter(function(x){return x.marca&&llaveMarca(x.marca)===llaveMarca(mar);})[0]; if(igualM) mar=marcaBien(igualM.marca);
+    var fic=old?old.ficha||'':''; if(p.ficha&&typeof p.ficha==='object'){ var ff={}, nf0=0; for(var kf in p.ficha) if(/^[a-z0-9]{1,15}$/.test(kf)&&nf0<40&&!vacio(p.ficha[kf])){ ff[kf]=txt(p.ficha[kf],120); nf0++; } fic=JSON.stringify(ff); }
+    var n={id:old?old.id:'P'+env.id(),categoria:p.categoria,nombre:txt(p.nombre,140),marca:mar,modelo:txt(p.modelo,60),tipo:txt(p.tipo,40),resolucion:txt(p.resolucion,20),tecnologia:txt(p.tecnologia,40),ir:txt(p.ir,20),unidad:txt(p.unidad,20)||'Unidad',
+      costo:puede('ganancias')?num(p.costo):(old?old.costo:''),precio:num(p.precio),proveedor:puede('ganancias')?txt(p.proveedor,60):(old?old.proveedor:''),nota:txt(p.nota,300),activo:p.activo==='no'?'no':'si',actualizado:sello,por:yo.nombre,codigo:puede('ganancias')&&p.codigo!==undefined?txt(p.codigo,60):(old?old.codigo||'':''),ficha:fic,fotos:old?old.fotos||'':''};
     if(old) var antes={costo:old.costo,precio:old.precio};
     db.upsert('Productos',n);
     if(!old||String(antes.precio)!==String(n.precio)||String(antes.costo)!==String(n.costo)) precioNuevo(n,antes,yo.nombre,'App');
     bit(yo.nombre,old?(n.activo==='no'&&old.activo!=='no'?'Ocultó un producto':'Editó un producto'):'Agregó un producto',n.nombre+(old&&String(antes.precio)!==String(n.precio)?': L '+(vacio(antes.precio)?'sin precio':antes.precio)+' a L '+(vacio(n.precio)?'sin precio':n.precio):''));
     return {id:n.id,datos:datos()};
+  }
+  case 'prod_foto': {
+    exigir('productos'); var pf0=uno('Productos',req.id), pk=String(req.foto_id||''), pi=String(req.img||''), pl; if(!pf0) throw new Error('Ese producto ya no existe.');
+    pl=lista(pf0.fotos); if(!/^F[a-z0-9]{6,24}$/.test(pk)) throw new Error('No se pudo guardar la foto.'); if(pl.indexOf(pk)>=0) return sal({id:pf0.id});
+    if(pl.length>=MAX_FOTOS_PROD) throw new Error('Caben '+MAX_FOTOS_PROD+' fotos por producto.'); if(!imagenOk(pi,130000)) throw new Error('Esa foto no se pudo usar. Pruebe con otra.');
+    db.ponerImagen({id:pk,cot_id:pf0.id,tipo:'producto',fecha:sello,por:yo.nombre},pi); pl.push(pk); pf0.fotos=pl.join(','); db.upsert('Productos',pf0); if(pl.length===1||req.primera) bit(yo.nombre,'Le puso fotos a un producto',pf0.nombre); return sal({id:pf0.id});
+  }
+  case 'prod_foto_quitar': {
+    exigir('productos'); var pq=uno('Productos',req.id); if(!pq||lista(pq.fotos).indexOf(req.foto_id)<0) throw new Error('Esa foto ya no existe.');
+    pq.fotos=lista(pq.fotos).filter(function(x){return x!==req.foto_id;}).join(','); db.upsert('Productos',pq); db.quitarImagen(req.foto_id); bit(yo.nombre,'Quitó una foto de un producto',pq.nombre); return {datos:datos()};
+  }
+  case 'prod_fotos': {
+    var pv=uno('Productos',req.id), po={}; if(!pv) throw new Error('Ese producto ya no existe.');
+    lista(pv.fotos).forEach(function(k){ if(!req.faltan||req.faltan.indexOf(k)>=0){ var g=db.verImagen(k); if(g) po[k]=g; } }); return {imgs:po};
   }
   case 'categoria': {
     exigir('productos'); var nom=txt(req.nombre,40); if(!nom) throw new Error('Falta el nombre de la categoría.');
