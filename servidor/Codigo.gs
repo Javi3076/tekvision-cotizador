@@ -192,8 +192,9 @@ function atender(req, db, env){
   case 'perfil': {
     var pf=req.perfil||{}, foto=String(req.foto||'');
     if(foto&&(foto.length>45000||!/^data:image\/(jpeg|png);base64,[A-Za-z0-9+\/=]+$/.test(foto))) throw new Error('Esa foto no se pudo usar. Pruebe con otra en JPG o PNG.');
-    function de(v,ops){ return ops.indexOf(v)>=0?v:''; }
-    yo.perfil=JSON.stringify({cargo:txt(pf.cargo,40),whatsapp:txt(pf.whatsapp,20),frase:txt(pf.frase,100),avatar:de(pf.avatar,['camara','escudo','rayo','llave','red','estrella']),color:de(pf.color,['amarillo','verde','celeste','rosado','lila']),tema:de(pf.tema,['claro','oscuro']),inicio:de(pf.inicio,['clientes','nueva','productos'])});
+    /* datos sueltos del perfil: así se pueden agregar opciones nuevas sin cambiar este archivo */
+    var lim={}, nk=0; for(var kp in pf) if(/^[a-z]{2,15}$/.test(kp)&&nk<25&&!vacio(pf[kp])){ lim[kp]=txt(pf[kp],120); nk++; }
+    yo.perfil=JSON.stringify(lim);
     yo.foto=foto; db.upsert('Usuarios',yo); bit(yo.nombre,'Cambió su perfil',''); return {datos:datos()};
   }
   case 'cerrar_sesion': {
