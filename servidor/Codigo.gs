@@ -5,12 +5,13 @@ var TABLAS = {
   Historial_Precios: ['id','fecha','producto_id','producto','costo_antes','costo','precio_antes','precio','quien','origen'],
   Clientes: ['id','nombre','telefono','direccion','contacto','actualizado','por'],
   Cotizaciones: ['id','numero','fecha','vence','cliente_id','cliente','telefono','direccion','contacto','estado','con_isv','subtotal','impuesto','total','costo_total','vendedor','lineas','unitario','creado','actualizado','por'],
-  Usuarios: ['id','nombre','rol','hash','sal','temporal','permisos','activo','correo','restablecer'],
+  Usuarios: ['id','nombre','rol','hash','sal','temporal','permisos','activo','correo','restablecer','perfil','foto'],
+  Sesiones: ['id','usuario','dispositivo','creada','ultima','activa'],
   Bitacora: ['id','fecha','usuario','accion','detalle','dispositivo','inicio','fin']
 };
 var NUMERICOS = ['orden','costo','precio','costo_antes','precio_antes','subtotal','impuesto','total','costo_total','margen'];
 var PERMISOS = ['cotizar','estados','productos','ganancias','eliminar','historial'];
-var VERSION = 2; /* subir cuando cambie este archivo */
+var VERSION = 3; /* subir cuando cambie este archivo */
 var ISV = 0.15, VIGENCIA_DIAS = 5;
 
 function r2(n){ return Math.round((Number(n)+Number.EPSILON)*100)/100; }
@@ -45,6 +46,9 @@ function atender(req, db, env){
   var ahora=env.ahora, sello=horaHN(ahora);
   function usuario(id){ return db.all('Usuarios').filter(function(u){return u.id===id;})[0]; }
   function bit(u,accion,detalle){ db.append('Bitacora',{id:env.id(),fecha:sello,usuario:u,accion:accion,detalle:txt(detalle,400),dispositivo:txt(req.dispositivo,80),inicio:txt(req.inicio,20),fin:req.inicio?sello:''}); }
+  function sesionNueva(u){ var s={id:env.id(),usuario:u.id,dispositivo:txt(req.dispositivo,80),creada:sello,ultima:sello,activa:'si'}; db.append('Sesiones',s); return s.id; }
+  function cerrarSesiones(uid,menos){ var n=0; db.all('Sesiones').slice().forEach(function(s){ if(s.usuario===uid&&s.activa==='si'&&s.id!==menos){ s.activa='no'; db.upsert('Sesiones',s); n++; } }); return n; }
+  function perfilDe(u){ try{ return JSON.parse(u.perfil||'{}'); }catch(e){ return {}; } }
   function ponerClave(u,clave,temporal){ u.sal=env.id()+env.id(); u.hash=env.hash(clave,u.sal); u.temporal=temporal; }
   if(req.accion==='olvide'){
     var io=txt(req.usuario,30).toLowerCase(), uo=usuario(io); if(env.bloqueado('r_'+io)) throw new Error('Ya se enviaron varios códigos. Espere 15 minutos.'); env.fallo('r_'+io);
@@ -56,8 +60,8 @@ function atender(req, db, env){
     if(env.bloqueado('c_'+ir)) throw new Error('Muchos intentos. Espere 15 minutos.');
     if(!ur||ur.activo==='no'||!g0||env.hash(txt(req.codigo,10),ur.id)!==g0){ env.fallo('c_'+ir); throw new Error('El código no es correcto o ya venció.'); }
     if(String(req.nueva||'').length<8) throw new Error('La contraseña debe tener al menos 8 caracteres.');
-    ponerClave(ur,String(req.nueva),'no'); ur.restablecer=''; db.upsert('Usuarios',ur); env.guardar('cod_'+ir,''); env.limpio(ir); bit(ur.nombre,'Recuperó su contraseña','Con código por correo');
-    return {token:env.firmar(ur)};
+    ponerClave(ur,String(req.nueva),'no'); ur.restablecer=''; db.upsert('Usuarios',ur); env.guardar('cod_'+ir,''); env.limpio(ir); bit(ur.nombre,'Recuperó su contraseña','Con código por correo'); cerrarSesiones(ur.id);
+    return {token:env.firmar(ur,sesionNueva(ur))};
   }
   if(req.accion==='entrar'){
     var id=txt(req.usuario,30).toLowerCase(), u0=usuario(id);
@@ -66,10 +70,11 @@ function atender(req, db, env){
     if(u0&&u0.restablecer){ ponerClave(u0,String(u0.restablecer),'si'); u0.restablecer=''; db.upsert('Usuarios',u0); bit(u0.nombre,'Se le puso contraseña temporal','Desde la hoja o el chat'); }
     if(!u0||u0.activo==='no'||!u0.hash||env.hash(String(req.clave||''),u0.sal)!==u0.hash){ env.fallo(id); throw new Error('Usuario o contraseña incorrectos.'); }
     env.limpio(id); bit(u0.nombre,'Entró a la app','');
-    return {token:env.firmar(u0), temporal:u0.temporal==='si', correo:u0.correo};
+    return {token:env.firmar(u0,sesionNueva(u0)), temporal:u0.temporal==='si', correo:u0.correo};
   }
   var yo=env.leerToken(req.token, usuario);
-  if(!yo){ var e=new Error('Vuelva a iniciar sesión.'); e.codigo='sesion'; throw e; }
+  var ses=yo&&db.all('Sesiones').filter(function(s){return s.id===env.sid&&s.usuario===yo.id&&s.activa==='si';})[0];
+  if(!yo||!ses){ var e=new Error('Vuelva a iniciar sesión.'); e.codigo='sesion'; throw e; }
   var admin=yo.rol==='admin', permitidos=String(yo.permisos||'').split(',');
   function puede(p){ return admin||(p==='historial'&&yo.rol==='socio')||permitidos.indexOf(p)>=0; }
   function exigir(p){ if(!puede(p)) throw new Error('Javi no le ha dado permiso para esto.'); }
@@ -79,7 +84,7 @@ function atender(req, db, env){
     if(yo.temporal!=='si'){ if(env.bloqueado(yo.id)) throw new Error('Muchos intentos. Espere 15 minutos.'); if(env.hash(String(req.actual||''),yo.sal)!==yo.hash){ env.fallo(yo.id); throw new Error('La contraseña actual no es correcta.'); } }
     var mail=txt(req.correo,120); if(!correoOk(mail)) throw new Error('Ponga un correo válido. Ahí le llega el código si olvida la contraseña.');
     yo.correo=mail; ponerClave(yo,String(req.nueva),'no'); db.upsert('Usuarios',yo);
-    bit(yo.nombre,'Cambió su contraseña',''); return {token:env.firmar(yo)};
+    bit(yo.nombre,'Cambió su contraseña',''); cerrarSesiones(yo.id,ses.id); return {token:env.firmar(yo,ses.id)};
   }
   if(yo.temporal==='si') throw new Error('Primero cambie su contraseña temporal.');
 
@@ -95,9 +100,10 @@ function atender(req, db, env){
       if(!h||String(h.precio)!==String(p.precio)||String(h.costo)!==String(p.costo)) precioNuevo(p,h,p.por||'Hoja','Hoja o chat'); });
   }
   function datos(){
-    cuadrarHistorial(); var g=puede('ganancias');
+    cuadrarHistorial(); if(String(ses.ultima).slice(0,13)!==sello.slice(0,13)){ ses.ultima=sello; db.upsert('Sesiones',ses); } var g=puede('ganancias');
     function sin(o,ks){ if(g) return o; var c={}; for(var k in o) if(ks.indexOf(k)<0) c[k]=o[k]; return c; }
-    return {version:VERSION,yo:{id:yo.id,nombre:yo.nombre,rol:yo.rol,correo:yo.correo||'',permisos:PERMISOS.filter(puede)},
+    return {version:VERSION,yo:{id:yo.id,nombre:yo.nombre,rol:yo.rol,correo:yo.correo||'',perfil:perfilDe(yo),foto:yo.foto||'',
+      sesiones:db.all('Sesiones').filter(function(s){return s.usuario===yo.id&&s.activa==='si';}).map(function(s){return {id:s.id,dispositivo:s.dispositivo,creada:s.creada,ultima:s.ultima,esta:s.id===ses.id};}),permisos:PERMISOS.filter(puede)},
       categorias:db.all('Categorias').filter(function(c){return c.id&&c.activo!=='no';}).map(function(c){return sin(c,['margen']);}),
       productos:db.all('Productos').filter(function(p){return p.id;}).map(function(p){return sin(p,['costo','proveedor']);}),
       historial:db.all('Historial_Precios').map(function(h){return sin(h,['costo','costo_antes']);}),
@@ -105,7 +111,8 @@ function atender(req, db, env){
       cotizaciones:db.all('Cotizaciones').filter(function(c){return c.id&&c.estado!=='eliminada';}).map(function(c){ var o=sin(c,['costo_total']), k={}; for(var a in o) k[a]=o[a];
         k.lineas=JSON.parse(c.lineas||'[]').map(function(l){return sin(l,['costo']);}); return k; }),
       bitacora:puede('historial')?db.all('Bitacora').slice(-400):[],
-      usuarios:!admin?[]:db.all('Usuarios').map(function(u){return {id:u.id,nombre:u.nombre,rol:u.rol,permisos:String(u.permisos||'').split(','),activo:u.activo,tieneCorreo:!!u.correo};})};
+      personas:db.all('Usuarios').map(function(u){ var p=perfilDe(u); return {id:u.id,nombre:u.nombre,cargo:p.cargo||'',frase:p.frase||'',avatar:p.avatar||'',color:p.color||'',foto:u.foto||''}; }),
+      usuarios:!admin?[]:db.all('Usuarios').map(function(u){return {id:u.id,nombre:u.nombre,rol:u.rol,permisos:String(u.permisos||'').split(','),activo:u.activo,tieneCorreo:!!u.correo,whatsapp:perfilDe(u).whatsapp||''};})};
   }
 
   switch(req.accion){
@@ -182,6 +189,18 @@ function atender(req, db, env){
     b.permisos=(req.permisos||[]).filter(function(x){return PERMISOS.indexOf(x)>=0;}).join(','); b.activo=req.activo==='no'?'no':'si'; db.upsert('Usuarios',b);
     bit(yo.nombre,'Cambió permisos',b.nombre+': '+(b.activo==='no'?'sin acceso':(b.permisos||'solo ver'))); return {datos:datos()};
   }
+  case 'perfil': {
+    var pf=req.perfil||{}, foto=String(req.foto||'');
+    if(foto&&(foto.length>45000||!/^data:image\/(jpeg|png);base64,[A-Za-z0-9+\/=]+$/.test(foto))) throw new Error('Esa foto no se pudo usar. Pruebe con otra en JPG o PNG.');
+    function de(v,ops){ return ops.indexOf(v)>=0?v:''; }
+    yo.perfil=JSON.stringify({cargo:txt(pf.cargo,40),whatsapp:txt(pf.whatsapp,20),frase:txt(pf.frase,100),avatar:de(pf.avatar,['camara','escudo','rayo','llave','red','estrella']),color:de(pf.color,['amarillo','verde','celeste','rosado','lila']),tema:de(pf.tema,['claro','oscuro']),inicio:de(pf.inicio,['clientes','nueva','productos'])});
+    yo.foto=foto; db.upsert('Usuarios',yo); bit(yo.nombre,'Cambió su perfil',''); return {datos:datos()};
+  }
+  case 'cerrar_sesion': {
+    var cs=uno('Sesiones',req.id); if(!cs||cs.usuario!==yo.id) throw new Error('Esa sesión ya no existe.');
+    cs.activa='no'; db.upsert('Sesiones',cs); bit(yo.nombre,'Cerró una sesión',cs.dispositivo); return cs.id===ses.id?{}:{datos:datos()};
+  }
+  case 'cerrar_otras': { var nc=cerrarSesiones(yo.id,ses.id); bit(yo.nombre,'Cerró sus otras sesiones',nc+' equipo(s)'); return {datos:datos()}; }
   case 'usuario_nuevo': {
     if(!admin) throw new Error('Solo Javi puede agregar usuarios.');
     var nu=txt(req.nombre,40), iu=txt(req.usuario,30).toLowerCase(); if(!nu) throw new Error('Falta el nombre.');
@@ -194,7 +213,7 @@ function atender(req, db, env){
   case 'reiniciar_clave': {
     if(!admin) throw new Error('Solo Javi puede hacer esto.');
     var r=uno('Usuarios',req.id); if(!r) throw new Error('Usuario no encontrado.');
-    var tmp=txt(req.nueva,60)||env.id().slice(0,10); if(tmp.length<6) throw new Error('Póngale al menos 6 caracteres.'); ponerClave(r,tmp,'si'); r.restablecer=''; db.upsert('Usuarios',r); env.limpio(r.id); bit(yo.nombre,'Le puso contraseña temporal a',r.nombre); return {clave:tmp,datos:datos()};
+    var tmp=txt(req.nueva,60)||env.id().slice(0,10); if(tmp.length<6) throw new Error('Póngale al menos 6 caracteres.'); ponerClave(r,tmp,'si'); r.restablecer=''; db.upsert('Usuarios',r); env.limpio(r.id); cerrarSesiones(r.id); bit(yo.nombre,'Le puso contraseña temporal a',r.nombre); return {clave:tmp,datos:datos()};
   }}
   throw new Error('Acción desconocida.');
 }
@@ -218,6 +237,8 @@ function abrirHoja_(){
   }
   function cargar(t){
     if(mem[t]) return mem[t]; var d=hoja(t).getDataRange().getValues(), cab=d.shift(), out=[];
+    /* si el código trae columnas nuevas, se agregan solas a la hoja */
+    var faltan=TABLAS[t].filter(function(c){return cab.indexOf(c)<0;}); if(faltan.length){ var h=hoja(t), sobra=cab.length+faltan.length-h.getMaxColumns(); if(sobra>0) h.insertColumnsAfter(h.getMaxColumns(),sobra); h.getRange(1,cab.length+1,1,faltan.length).setValues([faltan]); cab=cab.concat(faltan); }
     d.forEach(function(f,i){ if(f.join('')==='') return; var o={}; TABLAS[t].forEach(function(c){ var k=cab.indexOf(c); o[c]=k<0?'':leer(c,f[k]); }); out.push({fila:i+2,o:o}); });
     return mem[t]={cab:cab,filas:out,fin:d.length+1};
   }
@@ -241,8 +262,8 @@ function entorno_(){
   return {
     ahora:new Date(), id:function(){ return Utilities.getUuid().replace(/-/g,'').slice(0,12); },
     hash:function(clave,sal){ var h=sal+clave; for(var i=0;i<300;i++) h=hex_(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256,h+sal,Utilities.Charset.UTF_8)); return h; },
-    firmar:function(u){ var s=u.id+'|'+(Date.now()+30*86400000)+'|'+u.hash.slice(0,12); return s+'|'+firma(s); },
-    leerToken:function(t,usuario){ var p=String(t||'').split('|'); if(p.length!==4||firma(p.slice(0,3).join('|'))!==p[3]||Number(p[1])<Date.now()) return null; var u=usuario(p[0]); return u&&u.activo!=='no'&&u.hash.slice(0,12)===p[2]?u:null; },
+    firmar:function(u,sid){ var s=u.id+'|'+(Date.now()+30*86400000)+'|'+u.hash.slice(0,12)+'|'+sid; return s+'|'+firma(s); },
+    leerToken:function(t,usuario){ var p=String(t||'').split('|'); if(p.length!==5||firma(p.slice(0,4).join('|'))!==p[4]||Number(p[1])<Date.now()) return null; var u=usuario(p[0]); this.sid=p[3]; return u&&u.activo!=='no'&&u.hash.slice(0,12)===p[2]?u:null; },
     bloqueado:function(id){ return Number(cache.get('f_'+id)||0)>=5; },
     fallo:function(id){ cache.put('f_'+id,String(Number(cache.get('f_'+id)||0)+1),900); },
     limpio:function(id){ cache.remove('f_'+id); },
@@ -266,5 +287,5 @@ function INSTALAR(){
     db.upsert('Usuarios',{id:x[0],nombre:x[1],rol:x[2],hash:env.hash(clave,sal),sal:sal,temporal:'si',permisos:x[3],activo:'si',correo:'',restablecer:''});
     Logger.log('Usuario: '+x[0]+'   Clave temporal: '+clave);
   });
-  var h=SpreadsheetApp.getActiveSpreadsheet().getSheetByName('Usuarios'); if(h) h.hideSheet();
+  var h=SpreadsheetApp.getActiveSpreadsheet().getSheetByName('Usuarios'); if(h) h.hideSheet(); h=SpreadsheetApp.getActiveSpreadsheet().getSheetByName('Sesiones'); if(h) h.hideSheet();
 }
